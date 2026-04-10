@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BuddyTutor ⭐</title>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka+One&family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:linear-gradient(135deg,#FFF9F0 0%,#FFF0F9 50%,#F0F4FF 100%);min-height:100vh;font-family:'Nunito',sans-serif}
+    button:active{transform:translateY(2px)!important}
+    @keyframes popIn  {0%{transform:scale(0.75);opacity:0}100%{transform:scale(1);opacity:1}}
+    @keyframes float  {0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
+    @keyframes shake  {0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+    @keyframes fall   {0%{transform:translateY(-20px) rotate(0deg);opacity:1}100%{transform:translateY(110vh) rotate(720deg);opacity:0}}
+    @keyframes slideUp{0%{transform:translateY(18px);opacity:0}100%{transform:translateY(0);opacity:1}}
+    @keyframes pulse  {0%,100%{opacity:1}50%{opacity:0.45}}
+    @keyframes spin   {from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+    .popIn  {animation:popIn   0.4s ease both}
+    .slideUp{animation:slideUp 0.35s ease both}
+    .float  {animation:float  2.5s ease-in-out infinite}
+    .shake  {animation:shake  0.4s ease}
+    .pulse  {animation:pulse  1.2s ease-in-out infinite}
+    ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-thumb{background:#ddd;border-radius:10px}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef } = React;
+
+const SUBJECTS = [
+  {name:"Mathematics",emoji:"🔢",color:"#FF6B6B",light:"#FFF0F0",dark:"#C0392B"},
+  {name:"Science",    emoji:"🔬",color:"#00CEC9",light:"#E8FFFD",dark:"#006D6A"},
+  {name:"Social",     emoji:"🌍",color:"#6C5CE7",light:"#F0EEFF",dark:"#3D1FA3"},
+  {name:"English",    emoji:"📖",color:"#00B894",light:"#EDFFF9",dark:"#006B57"},
+  {name:"Tamil",      emoji:"🎭",color:"#FDCB6E",light:"#FFFAEC",dark:"#9A7200"},
+  {name:"Hindi",      emoji:"🪔",color:"#E84393",light:"#FFF0F7",dark:"#9B1357"},
+];
+const OPTS   = ["A","B","C","D"];
+const OCOLOR = [{bg:"#FF6B6B"},{bg:"#6C5CE7"},{bg:"#00CEC9"},{bg:"#FDCB6E",text:"#7A5200"}];
+
+// ── AI Providers ──────────────────────────────────────────────────────────────
+async function callGemini({apiKey,prompt,imageBase64}) {
+  const parts = [];
+  if (imageBase64) parts.push({inline_data:{mime_type:"image/jpeg",data:imageBase64}});
+  parts.push({text:prompt});
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
+    {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts}]})});
+  const d = await r.json();
+  if (d.error) throw new Error("Gemini: "+d.error.message);
+  return d.candidates?.[0]?.content?.parts?.[0]?.text||"";
+}
+
+async function callOpenAI({apiKey,prompt,imageBase64}) {
+  const content = [];
+  if (imageBase64) content.push({type:"image_url",image_url:{url:`data:image/jpeg;base64,${imageBase64}`}});
+  content.push({type:"text",text:prompt});
+  const r = await fetch("https://api.openai.com/v1/chat/completions",
+    {method:"POST",headers:{"Content-Type":"application/json","Authorization":`Bearer ${apiKey}`},
+     body:JSON.stringify({model:"gpt-4o",max_tokens:1000,messages:[{role:"user",content}]})});
+  const d = await r.json();
+  if (d.error) throw new Error("OpenAI: "+d.error.message);
+  return d.choices?.[0]?.message?.content||"";
+}
+
+async function callClaude({apiKey,prompt,imageBase64}) {
+  const content = [];
+  if (imageBase64) content.push({type:"image",source:{type:"base64",media_type:"image/jpeg",data:imageBase64}});
+  content.push({type:"text",text:prompt});
+  const r = await fetch("https://api.anthropic.com/v1/messages",
+    {method:"POST",headers:{"Content-Type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01"},
+     body:JSON.stringify({model:"claude-opus-4-5",max_tokens:1000,messages:[{role:"user",content}]})});
+  const d = await r.json();
+  if (d.error) throw new Error("Claude: "+d.error.message);
+  return d.content?.[0]?.text||"";
+}
+
+// Smart router: basic=Gemini first; intense=OpenAI→Claude→Gemini
+async function callAI({keys,task,prompt,imageBase64}) {
+  const chain = task==="intense"
+    ? [keys.openai&&"openai", keys.claude&&"claude", keys.gemini&&"gemini"]
+    : [keys.gemini&&"gemini", keys.openai&&"openai"];
+  const fns   = {gemini:callGemini, openai:callOpenAI, claude:callClaude};
+  const active = chain.filter(Boolean);
+  if (!active.length) throw new Error("Please add at least the free Gemini key in Settings.");
+  let last;
+  for (const p of active) {
+    try { return {text: await fns[p]({apiKey:keys[p],prompt,imageBase64}), provider:p}; }
+    catch(e) { last=e; }
+  }
+  throw last;
+}
+
+const readImg = f => new Promise((res,rej)=>{
+  const r=new FileReader(); r.onload=e=>res(e.target.result.split(",")[1]); r.onerror=rej; r.readAsDataURL(f);
+});
+
+// ── Confetti ──────────────────────────────────────────────────────────────────
+function Confetti({active}) {
+  if (!active) return null;
+  const cols=["#FF6B6B","#FDCB6E","#00CEC9","#6C5CE7","#E84393","#00B894","#F8C700","#FF9F43"];
+  return (
+    <div style={{position:"fixed",inset:0,pointerEvents:"none",zIndex:9999,overflow:"hidden"}}>
+      {Array.from({length:55},(_,i)=>(
+        <div key={i} style={{position:"absolute",left:`${Math.random()*100}%`,top:"-20px",
+          width:7+Math.random()*12,height:7+Math.random()*12,
+          backgroundColor:cols[i%cols.length],borderRadius:i%3===0?"50%":"2px",
+          animation:`fall ${1.3+Math.random()*0.9}s ${Math.random()*0.7}s ease-in forwards`}}/>
+      ))}
+    </div>
+  );
+}
+
+// ── Shared UI ─────────────────────────────────────────────────────────────────
+const S = {
+  page: {minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",padding:"20px 16px 80px"},
+  card: {background:"#fff",borderRadius:28,padding:"26px 22px",boxShadow:"0 8px 40px rgba(0,0,0,0.08)",width:"100%",maxWidth:480},
+  h1:   {fontFamily:"'Fredoka One',cursive",fontSize:34,lineHeight:1.2},
+  h2:   {fontFamily:"'Fredoka One',cursive",fontSize:22},
+  inp:  {width:"100%",padding:"13px 17px",border:"2px solid #EEE",borderRadius:14,
+         fontFamily:"'Nunito',sans-serif",fontSize:15,fontWeight:600,outline:"none",transition:"border 0.2s"},
+  lbl:  {fontWeight:700,fontSize:11,color:"#aaa",letterSpacing:0.5,textTransform:"uppercase",display:"block",marginBottom:5},
+};
+const Btn = ({children,color="#6C5CE7",fg="#fff",onClick,disabled,mt=10,full=true,style={}}) => (
+  <button onClick={onClick} disabled={disabled} style={{
+    background:color,color:fg,border:"none",borderRadius:20,padding:"13px 22px",
+    fontFamily:"'Fredoka One',cursive",fontSize:17,cursor:disabled?"not-allowed":"pointer",
+    boxShadow:"0 5px 0 rgba(0,0,0,0.11)",width:full?"100%":"auto",marginTop:mt,
+    opacity:disabled?0.5:1,transition:"transform 0.1s",...style}}>
+  {children}</button>
+);
+const Back = ({onClick}) => (
+  <button onClick={onClick} style={{background:"none",border:"none",fontSize:22,cursor:"pointer",color:"#bbb",padding:"0 4px"}}>←</button>
+);
+const Err = ({msg}) => msg ? (
+  <div style={{background:"#FFF0F0",border:"2px solid #FFBBBB",borderRadius:14,padding:12,marginTop:12}}>
+    <p style={{color:"#C0392B",fontWeight:700,margin:0,fontSize:13}}>{msg}</p>
+  </div>
+) : null;
+const Spin = () => (
+  <div style={{width:24,height:24,border:"3px solid #EEE",borderTopColor:"#6C5CE7",
+    borderRadius:"50%",animation:"spin 0.7s linear infinite",margin:"14px auto"}}/>
+);
+const Badge = ({id}) => {
+  const M={gemini:{l:"Gemini (Free)",c:"#4285F4",b:"#EAF2FF"},openai:{l:"GPT-4o",c:"#10A37F",b:"#E8FBF5"},claude:{l:"Claude",c:"#C96442",b:"#FFF3EE"}};
+  if (!id||!M[id]) return null;
+  const p=M[id];
+  return <span style={{fontSize:11,fontWeight:800,background:p.b,color:p.c,borderRadius:20,padding:"3px 9px"}}>{p.l}</span>;
+};
+function OptBtn({i,text,state,onClick,disabled}) {
+  const c=OCOLOR[i];
+  const bg=state==="correct"?"#27AE60":state==="wrong"?"#E74C3C":state==="reveal"?"#27AE60":c.bg;
+  return (
+    <button onClick={onClick} disabled={disabled} className={state==="wrong"?"shake":""}
+      style={{display:"flex",alignItems:"center",gap:11,width:"100%",padding:"13px 16px",
+        background:bg,color:c.text||"#fff",border:"none",borderRadius:16,
+        fontFamily:"'Nunito',sans-serif",fontWeight:700,fontSize:15,
+        cursor:disabled?"default":"pointer",marginBottom:9,
+        boxShadow:"0 4px 0 rgba(0,0,0,0.11)",transition:"transform 0.15s,background 0.25s",
+        transform:state==="correct"||state==="reveal"?"scale(1.03)":"scale(1)"}}>
+      <span style={{minWidth:30,height:30,borderRadius:8,background:"rgba(255,255,255,0.22)",
+        display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:900}}>
+        {OPTS[i]}
+      </span>
+      <span style={{textAlign:"left"}}>{text}</span>
+    </button>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+function App() {
+  const [screen,  set]       = useState("welcome");
+  const [name,    setName]   = useState("");
+  const [keys,    setKeys]   = useState({gemini:"",openai:"",claude:""});
+  const [subject, setSub]    = useState(null);
+  const [loading, setLoad]   = useState(false);
+  const [err,     setErr]    = useState("");
+
+  const [doubtText, setDT]   = useState("");
+  const [doubtImg,  setDI]   = useState(null);
+  const [doubtAns,  setDA]   = useState("");
+  const [doubtProv, setDP]   = useState(null);
+  const [listening, setLis]  = useState(false);
+
+  const [questions, setQs]   = useState([]);
+  const [qIdx,      setQi]   = useState(0);
+  const [chosen,    setCh]   = useState(null);
+  const [revealed,  setRev]  = useState(false);
+  const [score,     setSc]   = useState(0);
+  const [celebrate, setCel]  = useState(false);
+  const [log,       setLog]  = useState([]);
+  const [topic,     setTop]  = useState("");
+  const [quizProv,  setQP]   = useState(null);
+
+  const f1 = useRef(), f2 = useRef();
+  const subj = SUBJECTS.find(s=>s.name===subject)||SUBJECTS[0];
+  const q    = questions[qIdx];
+  const go   = s => { setErr(""); set(s); };
+
+  const askDoubt = async () => {
+    if (!doubtText&&!doubtImg) return;
+    setLoad(true); setErr(""); setDA(""); setDP(null);
+    try {
+      const prompt = `You are Buddy, a super friendly tutor for ${name||"a student"}, a 4th grade student (age 9-10).
+Rules: Simple warm English. Short sentences. Real examples. 1-2 emojis. Max 100 words.
+If image has a question, read it and explain step by step.
+NEVER answer off-topic. If off-topic say: "Oops! Let's focus on studies! 📚"
+Student asks: ${doubtText||"Please explain the question in this image."}`;
+      const {text,provider} = await callAI({keys,task:"basic",prompt,imageBase64:doubtImg});
+      setDA(text); setDP(provider);
+    } catch(e) { setErr(e.message); }
+    setLoad(false);
+  };
+
+  const genQuiz = async (img,t) => {
+    setLoad(true); setErr(""); setQs([]); setQP(null);
+    try {
+      const prompt = `You are a quiz generator for 4th grade students (age 9-10).
+${img?"Analyse this worksheet and":"For the topic: "+t+","} create exactly 6 multiple choice questions.
+Return ONLY valid JSON array. No markdown. No extra text.
+Format: [{"question":"...","options":["opt1","opt2","opt3","opt4"],"correct":0,"explanation":"1-2 kid-friendly sentences + emoji"}]
+Rules: correct=index 0-3. Simple language. Fun. Age-appropriate.`;
+      const {text,provider} = await callAI({keys,task:"intense",prompt,imageBase64:img});
+      setQP(provider);
+      const raw=text.replace(/```json|```/g,"").trim();
+      const s=raw.indexOf("["),e=raw.lastIndexOf("]");
+      const parsed=JSON.parse(raw.slice(s,e+1));
+      setQs(parsed); setQi(0); setSc(0); setCh(null); setRev(false); setLog([]);
+      go("quiz");
+    } catch(e) { setErr("Couldn't read it. Try a clearer photo! ("+e.message+")"); }
+    setLoad(false);
+  };
+
+  const answer = i => {
+    if (chosen!==null||revealed) return;
+    const right=i===q.correct;
+    setCh(i); setRev(true);
+    if (right) setSc(s=>s+1);
+    setLog(l=>[...l,{q:q.question,chosen:OPTS[i],correct:OPTS[q.correct],right}]);
+  };
+
+  const next = () => {
+    if (qIdx+1>=questions.length) { setCel(true); setTimeout(()=>setCel(false),3500); go("results"); }
+    else { setQi(i=>i+1); setCh(null); setRev(false); }
+  };
+
+  const startVoice = () => {
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if (!SR) {setErr("Voice not supported. Use Chrome!");return;}
+    const r=new SR(); r.lang="en-IN";
+    r.onresult=e=>setDT(e.results[0][0].transcript);
+    r.onend=()=>setLis(false);
+    r.start(); setLis(true);
+  };
+
+  // ── WELCOME ────────────────────────────────────────────────────────────────
+  if (screen==="welcome") return (
+    <div style={S.page}>
+      <div className="popIn" style={{...S.card,textAlign:"center",marginTop:16}}>
+        <div className="float" style={{fontSize:68,marginBottom:6}}>⭐</div>
+        <h1 style={{...S.h1,color:"#FF6B6B"}}>BuddyTutor</h1>
+        <p style={{color:"#ccc",fontWeight:700,marginBottom:22,fontSize:14}}>Your Smart Study Friend! 🎒</p>
+
+        <div style={{textAlign:"left",marginBottom:14}}>
+          <span style={S.lbl}>Student Name</span>
+          <input style={S.inp} placeholder="e.g. Arjun" value={name}
+            onChange={e=>setName(e.target.value)}
+            onFocus={e=>e.target.style.borderColor="#6C5CE7"}
+            onBlur={e=>e.target.style.borderColor="#EEE"} />
+        </div>
+
+        <div style={{background:"#F8F9FF",borderRadius:18,padding:"16px",marginBottom:16,textAlign:"left"}}>
+          <p style={{fontFamily:"'Fredoka One',cursive",fontSize:16,color:"#6C5CE7",marginBottom:14}}>
+            🔑 API Keys
+          </p>
+
+          <div style={{marginBottom:12}}>
+            <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:5}}>
+              <span style={{fontSize:14}}>🆓</span>
+              <span style={{fontWeight:800,fontSize:12,color:"#4285F4"}}>Google Gemini</span>
+              <span style={{fontSize:10,background:"#E8F5E9",color:"#2E7D32",borderRadius:20,padding:"2px 7px",fontWeight:700}}>FREE</span>
+              <span style={{fontSize:10,color:"#bbb",fontWeight:600,marginLeft:"auto"}}>Basic Q&A</span>
+            </div>
+            <input style={S.inp} type="password" placeholder="Get free at aistudio.google.com"
+              value={keys.gemini} onChange={e=>setKeys(k=>({...k,gemini:e.target.value}))}
+              onFocus={e=>e.target.style.borderColor="#4285F4"}
+              onBlur={e=>e.target.style.borderColor="#EEE"} />
+          </div>
+
+          <div style={{marginBottom:12}}>
+            <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:5}}>
+              <span style={{fontSize:14}}>🤖</span>
+              <span style={{fontWeight:800,fontSize:12,color:"#10A37F"}}>ChatGPT (GPT-4o)</span>
+              <span style={{fontSize:10,background:"#FFF8E1",color:"#F57F17",borderRadius:20,padding:"2px 7px",fontWeight:700}}>OPTIONAL</span>
+              <span style={{fontSize:10,color:"#bbb",fontWeight:600,marginLeft:"auto"}}>Quizzes</span>
+            </div>
+            <input style={S.inp} type="password" placeholder="platform.openai.com (paid, ~$0.01/quiz)"
+              value={keys.openai} onChange={e=>setKeys(k=>({...k,openai:e.target.value}))}
+              onFocus={e=>e.target.style.borderColor="#10A37F"}
+              onBlur={e=>e.target.style.borderColor="#EEE"} />
+          </div>
+
+          <div>
+            <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:5}}>
+              <span style={{fontSize:14}}>🧠</span>
+              <span style={{fontWeight:800,fontSize:12,color:"#C96442"}}>Claude (Anthropic)</span>
+              <span style={{fontSize:10,background:"#FFF8E1",color:"#F57F17",borderRadius:20,padding:"2px 7px",fontWeight:700}}>OPTIONAL</span>
+              <span style={{fontSize:10,color:"#bbb",fontWeight:600,marginLeft:"auto"}}>Intense work</span>
+            </div>
+            <input style={S.inp} type="password" placeholder="console.anthropic.com (paid)"
+              value={keys.claude} onChange={e=>setKeys(k=>({...k,claude:e.target.value}))}
+              onFocus={e=>e.target.style.borderColor="#C96442"}
+              onBlur={e=>e.target.style.borderColor="#EEE"} />
+          </div>
+        </div>
+
+        <div style={{background:"#FFFAEC",borderRadius:14,padding:"11px 14px",marginBottom:16,textAlign:"left",border:"1px solid #FFE082"}}>
+          <p style={{fontWeight:800,fontSize:11,color:"#E67E22",margin:"0 0 5px"}}>⚡ SMART ROUTING (Auto)</p>
+          <p style={{fontWeight:600,fontSize:12,color:"#999",margin:0,lineHeight:1.7}}>
+            Ask a Doubt → <strong style={{color:"#4285F4"}}>Gemini (Free)</strong><br/>
+            Quiz Generation → <strong style={{color:"#10A37F"}}>GPT-4o</strong> → <strong style={{color:"#C96442"}}>Claude</strong> → <strong style={{color:"#4285F4"}}>Gemini</strong>
+          </p>
+        </div>
+
+        <Btn color="#6C5CE7" onClick={()=>{
+          if (!name) {setErr("Please enter the student name!"); return;}
+          if (!keys.gemini&&!keys.openai&&!keys.claude) {setErr("Please add at least the free Gemini key!"); return;}
+          go("subjects");
+        }}>Let's Start! 🚀</Btn>
+        <Err msg={err} />
+      </div>
+    </div>
+  );
+
+  // ── SUBJECTS ──────────────────────────────────────────────────────────────
+  if (screen==="subjects") return (
+    <div style={S.page}>
+      <div style={{width:"100%",maxWidth:480}}>
+        <div style={{textAlign:"center",marginBottom:18}}>
+          <p style={{fontWeight:800,fontSize:18,color:"#666",margin:"0 0 2px"}}>Hi {name}! 👋</p>
+          <h1 style={{...S.h1,color:"#6C5CE7"}}>Pick Your Subject</h1>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          {SUBJECTS.map(s=>(
+            <button key={s.name} onClick={()=>{setSub(s.name);go("mode");}}
+              style={{background:s.light,border:`3px solid ${s.color}`,borderRadius:22,padding:"18px 10px",
+                fontFamily:"'Fredoka One',cursive",fontSize:17,color:s.dark,cursor:"pointer",textAlign:"center",
+                boxShadow:`0 5px 0 ${s.color}40`,transition:"transform 0.15s"}}
+              onMouseEnter={e=>e.currentTarget.style.transform="translateY(-4px)"}
+              onMouseLeave={e=>e.currentTarget.style.transform="translateY(0)"}>
+              <div style={{fontSize:38,marginBottom:4}}>{s.emoji}</div>{s.name}
+            </button>
+          ))}
+        </div>
+        <button onClick={()=>go("welcome")} style={{background:"none",border:"2px solid #EEE",
+          borderRadius:14,padding:11,width:"100%",marginTop:14,fontFamily:"'Nunito'",
+          fontWeight:700,color:"#ccc",cursor:"pointer",fontSize:13}}>
+          ← Settings / Change Keys
+        </button>
+      </div>
+    </div>
+  );
+
+  // ── MODE ──────────────────────────────────────────────────────────────────
+  if (screen==="mode") return (
+    <div style={S.page}>
+      <div className="popIn" style={S.card}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+          <Back onClick={()=>go("subjects")} />
+          <span style={{fontSize:26}}>{subj.emoji}</span>
+          <h2 style={{...S.h2,color:subj.color,margin:0}}>{subject}</h2>
+        </div>
+        <p style={{color:"#ccc",fontWeight:700,marginBottom:22,textAlign:"center"}}>What do you want to do?</p>
+
+        <button onClick={()=>{setDA("");setDT("");setDI(null);go("doubt");}}
+          style={{width:"100%",padding:"18px",borderRadius:22,cursor:"pointer",marginBottom:12,border:"none",
+            background:`linear-gradient(135deg,${subj.color},${subj.dark})`,color:"#fff",
+            boxShadow:`0 6px 0 ${subj.dark}50`,transition:"transform 0.15s"}}
+          onMouseEnter={e=>e.currentTarget.style.transform="translateY(-3px)"}
+          onMouseLeave={e=>e.currentTarget.style.transform="translateY(0)"}>
+          <div style={{fontSize:36}}>🙋</div>
+          <div style={{fontFamily:"'Fredoka One',cursive",fontSize:20,marginTop:4}}>Ask a Doubt</div>
+          <div style={{fontSize:12,fontWeight:700,opacity:0.8,marginTop:3}}>Type, speak, or upload a photo</div>
+          <div style={{fontSize:11,background:"rgba(255,255,255,0.2)",borderRadius:20,padding:"3px 10px",
+            display:"inline-block",marginTop:6,fontWeight:700}}>⚡ Gemini (Free)</div>
+        </button>
+
+        <button onClick={()=>{setTop("");go("quizSetup");}}
+          style={{width:"100%",padding:"18px",borderRadius:22,cursor:"pointer",border:"none",
+            background:"linear-gradient(135deg,#FDCB6E,#E17055)",color:"#fff",
+            boxShadow:"0 6px 0 #B8481050",transition:"transform 0.15s"}}
+          onMouseEnter={e=>e.currentTarget.style.transform="translateY(-3px)"}
+          onMouseLeave={e=>e.currentTarget.style.transform="translateY(0)"}>
+          <div style={{fontSize:36}}>🎯</div>
+          <div style={{fontFamily:"'Fredoka One',cursive",fontSize:20,marginTop:4}}>Quiz Time!</div>
+          <div style={{fontSize:12,fontWeight:700,opacity:0.8,marginTop:3}}>Upload worksheet or type a topic</div>
+          <div style={{fontSize:11,background:"rgba(255,255,255,0.2)",borderRadius:20,padding:"3px 10px",
+            display:"inline-block",marginTop:6,fontWeight:700}}>
+            🧠 {keys.openai?"GPT-4o":keys.claude?"Claude":"Gemini"}
+          </div>
+        </button>
+      </div>
+    </div>
+  );
+
+  // ── DOUBT ─────────────────────────────────────────────────────────────────
+  if (screen==="doubt") return (
+    <div style={S.page}>
+      <div style={S.card}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+          <Back onClick={()=>go("mode")} />
+          <span style={{fontSize:24}}>{subj.emoji}</span>
+          <h2 style={{...S.h2,color:subj.color,margin:0}}>Ask Buddy</h2>
+          <span style={{marginLeft:"auto",fontSize:11,background:"#EAF2FF",color:"#4285F4",
+            borderRadius:20,padding:"3px 9px",fontWeight:800}}>⚡ Free</span>
+        </div>
+
+        {!doubtImg ? (
+          <button onClick={()=>f1.current.click()} style={{width:"100%",padding:"15px",
+            border:`2px dashed ${subj.color}`,borderRadius:16,background:subj.light,cursor:"pointer",
+            fontFamily:"'Nunito'",fontWeight:700,color:subj.dark,fontSize:14,marginBottom:10}}>
+            📸 Upload Photo of Your Question
+          </button>
+        ) : (
+          <div style={{position:"relative",marginBottom:10}}>
+            <img src={`data:image/jpeg;base64,${doubtImg}`} alt="q"
+              style={{width:"100%",borderRadius:14,maxHeight:150,objectFit:"cover"}} />
+            <button onClick={()=>setDI(null)} style={{position:"absolute",top:6,right:6,
+              background:"#E74C3C",color:"#fff",border:"none",borderRadius:9,
+              padding:"3px 9px",cursor:"pointer",fontWeight:700,fontSize:12}}>✕</button>
+          </div>
+        )}
+        <input type="file" ref={f1} style={{display:"none"}} accept="image/*"
+          onChange={async e=>{if(e.target.files[0]){const b=await readImg(e.target.files[0]);setDI(b);}}} />
+
+        <div style={{display:"flex",gap:8,marginBottom:10}}>
+          <textarea style={{...S.inp,resize:"none",flex:1}} rows={2}
+            placeholder="Type your question... or tap 🎤"
+            value={doubtText} onChange={e=>setDT(e.target.value)} />
+          <button onClick={startVoice} style={{background:listening?"#E74C3C":subj.color,
+            color:"#fff",border:"none",borderRadius:14,padding:"0 17px",cursor:"pointer",
+            fontSize:21,flexShrink:0}}>{listening?"⏹":"🎤"}</button>
+        </div>
+
+        <Btn color={subj.color} onClick={askDoubt} disabled={loading||(!doubtText&&!doubtImg)}>
+          {loading?"Buddy is thinking... 🤔":"Ask Buddy! 💬"}
+        </Btn>
+        {loading&&<Spin/>}
+        <Err msg={err} />
+
+        {doubtAns && (
+          <div className="slideUp" style={{marginTop:18,padding:18,
+            background:`linear-gradient(135deg,${subj.light},#fff)`,
+            borderRadius:18,border:`2px solid ${subj.color}25`}}>
+            <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:8}}>
+              <span style={{fontSize:26}}>⭐</span>
+              <span style={{fontFamily:"'Fredoka One'",fontSize:17,color:subj.dark}}>Buddy says:</span>
+              <Badge id={doubtProv} />
+            </div>
+            <p style={{fontWeight:600,fontSize:15,color:"#333",lineHeight:1.7,margin:0,whiteSpace:"pre-wrap"}}>
+              {doubtAns}
+            </p>
+            <button onClick={()=>{setDT("");setDI(null);setDA("");}} style={{marginTop:12,
+              background:"none",border:`2px solid ${subj.color}`,color:subj.dark,
+              borderRadius:12,padding:"7px 16px",cursor:"pointer",fontWeight:700,fontSize:12}}>
+              Ask another question
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // ── QUIZ SETUP ────────────────────────────────────────────────────────────
+  if (screen==="quizSetup") return (
+    <div style={S.page}>
+      <div style={S.card}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+          <Back onClick={()=>go("mode")} />
+          <span style={{fontSize:24}}>🎯</span>
+          <h2 style={{...S.h2,color:"#E17055",margin:0}}>Quiz Time!</h2>
+          <span style={{marginLeft:"auto",fontSize:11,background:"#E8FBF5",color:"#10A37F",
+            borderRadius:20,padding:"3px 9px",fontWeight:800}}>
+            🧠 {keys.openai?"GPT-4o":keys.claude?"Claude":"Gemini"}
+          </span>
+        </div>
+
+        <button onClick={()=>f2.current.click()} style={{width:"100%",padding:"18px",
+          border:"2px dashed #FDCB6E",borderRadius:16,background:"#FFFAEC",cursor:"pointer",
+          marginBottom:12,fontFamily:"'Nunito'",fontWeight:800,color:"#9A7200",fontSize:15,
+          transition:"background 0.2s"}}
+          onMouseEnter={e=>e.currentTarget.style.background="#FFF3D0"}
+          onMouseLeave={e=>e.currentTarget.style.background="#FFFAEC"}>
+          <div style={{fontSize:34,marginBottom:4}}>📄</div>
+          Upload Worksheet Photo
+          <div style={{fontSize:12,fontWeight:600,color:"#C09000",marginTop:3}}>
+            Homework, textbook page, or question paper
+          </div>
+        </button>
+        <input type="file" ref={f2} style={{display:"none"}} accept="image/*"
+          onChange={async e=>{if(e.target.files[0]){
+            const b=await readImg(e.target.files[0]);
+            genQuiz(b,`4th grade ${subject} worksheet`);
+          }}} />
+
+        <div style={{display:"flex",alignItems:"center",gap:10,margin:"4px 0 12px"}}>
+          <div style={{flex:1,height:1,background:"#EEE"}} />
+          <span style={{color:"#CCC",fontWeight:700,fontSize:11}}>OR TYPE A TOPIC</span>
+          <div style={{flex:1,height:1,background:"#EEE"}} />
+        </div>
+
+        <input style={S.inp} placeholder={`e.g. "Synonyms" or "Fractions" or "Solar System"`}
+          value={topic} onChange={e=>setTop(e.target.value)}
+          onKeyDown={e=>e.key==="Enter"&&topic&&genQuiz(null,topic)}
+          onFocus={e=>e.target.style.borderColor=subj.color}
+          onBlur={e=>e.target.style.borderColor="#EEE"} />
+        <Btn color={subj.color} onClick={()=>topic&&genQuiz(null,topic)} disabled={loading||!topic}>
+          {loading?"Creating Quiz... 🧠":"Start Quiz! 🎯"}
+        </Btn>
+        {loading&&(
+          <div style={{textAlign:"center",padding:18}}>
+            <Spin/>
+            <div className="pulse" style={{fontFamily:"'Fredoka One'",fontSize:17,color:"#E17055"}}>
+              Making 6 questions for you...
+            </div>
+          </div>
+        )}
+        <Err msg={err} />
+      </div>
+    </div>
+  );
+
+  // ── QUIZ ──────────────────────────────────────────────────────────────────
+  if (screen==="quiz"&&q) {
+    const prog=(qIdx/questions.length)*100;
+    return (
+      <div style={S.page}>
+        <Confetti active={celebrate} />
+        <div style={S.card}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+            <div style={{fontFamily:"'Fredoka One'",fontSize:14,color:"#bbb"}}>{subj.emoji} {subject}</div>
+            <div style={{display:"flex",alignItems:"center",gap:7}}>
+              <Badge id={quizProv} />
+              <div style={{background:`${subj.color}15`,color:subj.dark,borderRadius:20,
+                padding:"5px 12px",fontFamily:"'Fredoka One'",fontSize:14}}>
+                ⭐ {score}/{questions.length}
+              </div>
+            </div>
+          </div>
+          <div style={{background:"#F2F2F2",borderRadius:10,height:9,marginBottom:16,overflow:"hidden"}}>
+            <div style={{height:"100%",borderRadius:10,
+              background:`linear-gradient(90deg,${subj.color},${subj.dark})`,
+              width:`${prog}%`,transition:"width 0.6s ease"}} />
+          </div>
+          <div style={{fontFamily:"'Fredoka One'",fontSize:13,color:subj.color,marginBottom:7}}>
+            Question {qIdx+1} of {questions.length}
+          </div>
+          <div style={{background:`linear-gradient(135deg,${subj.light},#fff)`,
+            borderRadius:18,padding:"15px 17px",border:`2px solid ${subj.color}20`,marginBottom:16}}>
+            <p style={{fontWeight:800,fontSize:16,color:"#333",margin:0,lineHeight:1.6}}>
+              {q.question}
+            </p>
+          </div>
+          {q.options.map((opt,i)=>{
+            const isChosen=chosen===i,isCorr=i===q.correct;
+            const state=!revealed?null:isCorr?(isChosen?"correct":"reveal"):isChosen?"wrong":null;
+            return <OptBtn key={i} i={i} text={opt} state={state} disabled={revealed} onClick={()=>answer(i)} />;
+          })}
+          {revealed&&(
+            <div className="slideUp">
+              <div style={{background:chosen===q.correct?"#EFFFEF":"#FFF5F5",
+                border:`2px solid ${chosen===q.correct?"#27AE60":"#E74C3C"}`,
+                borderRadius:16,padding:14,marginTop:2,marginBottom:10}}>
+                <p style={{fontWeight:800,fontSize:15,
+                  color:chosen===q.correct?"#1E8449":"#C0392B",margin:"0 0 5px"}}>
+                  {chosen===q.correct?"🎉 Correct! Amazing!":"😅 Oops! Answer: "+OPTS[q.correct]}
+                </p>
+                <p style={{fontWeight:600,fontSize:13,color:"#555",margin:0,lineHeight:1.6}}>
+                  {q.explanation}
+                </p>
+              </div>
+              <Btn color={subj.color} onClick={next}>
+                {qIdx+1>=questions.length?"See My Results! 🏆":"Next Question →"}
+              </Btn>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ── RESULTS ───────────────────────────────────────────────────────────────
+  if (screen==="results") {
+    const pct=Math.round((score/questions.length)*100);
+    const medal=pct===100?"🏆":pct>=80?"🥇":pct>=60?"🥈":pct>=40?"🥉":"💪";
+    const msg=pct===100?"Perfect Score! You're a Star!":pct>=80?"Excellent Work!":pct>=60?"Good Job! Keep Going!":pct>=40?"Nice Try! Practice More!":"Don't Give Up!";
+    const bar=pct>=80?"#27AE60":pct>=60?"#F39C12":"#E74C3C";
+    return (
+      <div style={S.page}>
+        <Confetti active={celebrate} />
+        <div className="popIn" style={{...S.card,textAlign:"center"}}>
+          <div className="float" style={{fontSize:76,marginBottom:6}}>{medal}</div>
+          <h1 style={{...S.h1,color:subj.color,marginBottom:4}}>{msg}</h1>
+          <div style={{fontSize:50,fontFamily:"'Fredoka One'",color:"#333",margin:"6px 0 2px"}}>
+            {score} / {questions.length}
+          </div>
+          <p style={{fontWeight:800,color:"#ccc",marginBottom:14}}>{pct}% Correct</p>
+          <div style={{background:"#F5F5F5",borderRadius:10,height:16,overflow:"hidden",marginBottom:22}}>
+            <div style={{height:"100%",borderRadius:10,background:bar,width:`${pct}%`,transition:"width 1.2s ease"}} />
+          </div>
+          {log.filter(l=>!l.right).length>0&&(
+            <div style={{textAlign:"left",marginBottom:20}}>
+              <p style={{fontWeight:800,fontSize:14,color:"#555",marginBottom:8}}>📋 Review These:</p>
+              {log.filter(l=>!l.right).map((l,i)=>(
+                <div key={i} style={{background:"#FFF5F5",borderRadius:12,padding:"9px 13px",
+                  marginBottom:7,borderLeft:"4px solid #E74C3C"}}>
+                  <p style={{fontWeight:700,fontSize:12,color:"#C0392B",margin:"0 0 2px"}}>{l.q}</p>
+                  <p style={{fontWeight:600,fontSize:11,color:"#bbb",margin:0}}>Correct: {l.correct}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          <Btn color={subj.color} onClick={()=>go("quizSetup")}>Try Another Quiz 🎯</Btn>
+          <Btn color="#EEE" fg="#555" onClick={()=>go("subjects")} mt={8}>Change Subject 📚</Btn>
+          <Btn color="#F8F8F8" fg="#bbb" onClick={()=>go("welcome")} mt={8} style={{fontSize:14}}>
+            ← Settings
+          </Btn>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
